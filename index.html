@@ -1,0 +1,714 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>于都县公厕查询与路径规划系统</title>
+
+<!-- Leaflet -->
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+<!-- Leaflet Draw (矩形框选) -->
+<link rel="stylesheet" href="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.css" />
+<script src="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.js"></script>
+
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: 'Microsoft YaHei', sans-serif; height: 100vh; display: flex; }
+#sidebar { width: 360px; background: #f5f5f5; overflow-y: auto; padding: 12px; border-right: 1px solid #ccc; }
+#map { flex: 1; height: 100vh; }
+h2 { font-size: 16px; margin: 8px 0 4px; color: #333; }
+h3 { font-size: 13px; margin: 6px 0 3px; }
+.section { background: #fff; border-radius: 6px; padding: 10px; margin-bottom: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+input, select, button { font-size: 12px; padding: 4px 8px; margin: 2px; border: 1px solid #ccc; border-radius: 3px; }
+button { cursor: pointer; background: #1E90FF; color: #fff; border: none; }
+button:hover { background: #0066CC; }
+button.danger { background: #FF4444; }
+button.success { background: #28a745; }
+button.warning { background: #FF8C00; }
+.row { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+.row label { font-size: 12px; white-space: nowrap; }
+input[type="text"] { width: 130px; }
+input[type="number"] { width: 80px; }
+#result-list { max-height: 250px; overflow-y: auto; font-size: 12px; }
+#result-list li { padding: 4px 6px; border-bottom: 1px solid #eee; cursor: pointer; }
+#result-list li:hover { background: #e8f0fe; }
+#status-bar { font-size: 11px; color: #666; margin-top: 4px; }
+.toilet-popup { font-size: 12px; line-height: 1.6; }
+.highlight { color: #FF4444; font-weight: bold; }
+.info { font-size: 11px; color: #888; }
+@keyframes pulse {
+    0%, 100% { box-shadow: 0 0 8px red; }
+    50% { box-shadow: 0 0 20px red, 0 0 30px red; }
+}
+</style>
+</head>
+<body>
+
+<!-- ========== 左侧控制面板 ========== -->
+<div id="sidebar">
+
+  <h2>🚻 于都县公厕查询系统</h2>
+
+  <!-- 1. 属性查询 -->
+  <div class="section">
+    <h3>🔍 属性查询</h3>
+    <div class="row">
+      <input type="text" id="search-keyword" placeholder="公厕名称搜索..." />
+      <button onclick="searchToilets()">搜索</button>
+      <button onclick="loadAllToilets()">全部</button>
+    </div>
+    <div class="row" style="margin-top:4px">
+      <label>收费:</label>
+      <select id="filter-fee"><option value="">全部</option><option value="免费">免费</option><option value="收费">收费</option></select>
+      <label>状态:</label>
+      <select id="filter-status"><option value="">全部</option><option value="开放">开放</option><option value="维修">维修</option></select>
+      <label>无障碍:</label>
+      <select id="filter-acc"><option value="">全部</option><option value="有">有</option><option value="无">无</option></select>
+      <button onclick="filterToilets()">筛选</button>
+    </div>
+  </div>
+
+  <!-- 2. 空间查询 -->
+  <div class="section">
+    <h3>📐 空间查询</h3>
+    <div class="row">
+      <button onclick="startBBox()">🟦 框选查询</button>
+      <button onclick="startClickQuery()">📍 点击查询</button>
+    </div>
+  </div>
+
+  <!-- 3. 缓冲区分析 -->
+  <div class="section">
+    <h3>🎯 缓冲区分析</h3>
+    <div class="row">
+      <button onclick="startBuffer()">🔵 选点缓冲</button>
+      <label>半径(米):</label>
+      <input type="number" id="buffer-radius" value="3000" min="100" max="50000" />
+    </div>
+  </div>
+
+  <!-- 4. 路径分析 ⭐ -->
+  <div class="section">
+    <h3>⭐ 路径分析 & 导航</h3>
+    <div class="row">
+      <button class="warning" onclick="startShortestPath()">🛣️ 选两点测路径</button>
+    </div>
+    <div class="row" style="margin-top:4px">
+      <button class="success" onclick="nearestToilet()">🚻 找最近公厕</button>
+    </div>
+    <div class="row" style="margin-top:4px">
+      <button onclick="locateMe()" id="btn-locate">📍 GPS定位</button>
+      <button onclick="setCustomPos()" id="btn-custom">📌 自定义位置</button>
+      <button class="success" onclick="navigateToNearest()" id="btn-navigate" disabled>🧭 导航到最近公厕</button>
+    </div>
+    <div class="row" style="margin-top:4px" id="custom-pos-input" hidden>
+      <input type="number" id="custom-lon" placeholder="经度" step="0.000001" style="width:100px" />
+      <input type="number" id="custom-lat" placeholder="纬度" step="0.000001" style="width:90px" />
+      <button onclick="applyCustomPos()">确认</button>
+      <button onclick="cancelCustomPos()">取消</button>
+      <span class="info">或在地图上点击选位置</span>
+    </div>
+    <div id="path-info" class="info" style="margin-top:4px"></div>
+    <div id="nav-info" class="info" style="margin-top:4px"></div>
+  </div>
+
+  <!-- 5. 要素编辑 -->
+  <div class="section">
+    <h3>✏️ 要素编辑</h3>
+    <div class="row">
+      <button onclick="startAddToilet()">➕ 新增公厕</button>
+      <button class="danger" onclick="startDeleteToilet()">🗑️ 删除公厕</button>
+    </div>
+    <div id="edit-form" style="display:none; margin-top:6px">
+      <input type="text" id="edit-name" placeholder="名称" />
+      <input type="text" id="edit-address" placeholder="地址" />
+      <label>收费:</label><select id="edit-fee"><option>免费</option><option>收费</option></select>
+      <label>状态:</label><select id="edit-status"><option>开放</option><option>维修</option></select>
+      <label>无障碍:</label><select id="edit-acc"><option>无</option><option>有</option></select>
+      <div class="row" style="margin-top:4px">
+        <button onclick="addToiletToDB()">确认新增</button>
+        <button onclick="cancelEdit()">取消</button>
+      </div>
+      <span class="info">在地图上点击放置公厕位置</span>
+    </div>
+    <input type="hidden" id="edit-lon" />
+    <input type="hidden" id="edit-lat" />
+  </div>
+
+  <!-- 6. 底图控制 -->
+  <div class="section">
+    <h3>🗺️ 底图控制</h3>
+    <div class="row">
+      <label>
+        <input type="checkbox" id="chk-tdt" onchange="toggleTianDiTu()" />
+        <strong>天地图底图</strong>
+      </label>
+      <span class="info" id="tdt-status">已加载</span>
+    </div>
+  </div>
+
+  <!-- 结果统计 -->
+  <div id="status-bar"></div>
+
+  <!-- 查询结果列表 -->
+  <div id="result-list"></div>
+</div>
+
+<!-- ========== 右侧地图 ========== -->
+<div id="map"></div>
+
+<script>
+// ==================== 全局变量 ====================
+const API = 'http://localhost:8081';
+const WMS = 'http://localhost:8080/geoserver/yudu/wms';
+
+// 地图初始化
+const map = L.map('map').setView([25.95, 115.41], 12);
+
+// 底图 — 天地图地形渲染（EPSG:3857 Web墨卡托）
+const tdtKey = '21b16254d805039689af55ee56d858b1';
+
+// 天地图 WMTS — 不翻转 Y
+function tdtUrl(baseLayer) {
+    return function(coords) {
+        const z = coords.z, x = coords.x, y = coords.y;
+        return 'http://t' + ['0','1','2','3','4','5','6','7'][Math.abs(x+y+z) % 8] +
+            '.tianditu.gov.cn/' + baseLayer + '_w/wmts' +
+            '?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0' +
+            '&LAYER=' + baseLayer + '&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles' +
+            '&TILEMATRIX=' + z + '&TILEROW=' + y + '&TILECOL=' + x + '&tk=' + tdtKey;
+    };
+}
+
+// 地形底图
+const terrainLayer = L.tileLayer('', { attribution: '© 天地图', maxZoom: 18 });
+terrainLayer.getTileUrl = tdtUrl('ter');
+
+// 注记层
+const labelLayer = L.tileLayer('', { maxZoom: 18 });
+labelLayer.getTileUrl = tdtUrl('cta');
+
+// 天地图默认显示（与 checkbox 同步）
+terrainLayer.addTo(map);
+labelLayer.addTo(map);
+document.getElementById('chk-tdt').checked = true;
+
+/** 切换天地图底图开关 */
+function toggleTianDiTu() {
+    const checked = document.getElementById('chk-tdt').checked;
+    if (checked) {
+        map.addLayer(terrainLayer);
+        map.addLayer(labelLayer);
+        terrainLayer.bringToBack();   // 推到最底层
+        labelLayer.bringToBack();     // 注记也在本地图层之下
+        document.getElementById('tdt-status').innerHTML = '已加载';
+    } else {
+        map.removeLayer(terrainLayer);
+        map.removeLayer(labelLayer);
+        document.getElementById('tdt-status').innerHTML = '已关闭';
+    }
+}
+
+// WMS 图层 — 全部来自 GeoServer，坐标系一致无偏移
+// 0. 本地栅格底图（GeoTIFF 发布，最底层）
+const rasterBasemap = L.tileLayer.wms(WMS, {
+    layers: 'yudu:底图',
+    format: 'image/png',
+    transparent: false,
+    version: '1.1.0'
+}).addTo(map);
+rasterBasemap.bringToBack();   // 推到所有图层最底部
+
+// 1. 于都县边界（衬底）
+const boundaryWMS = L.tileLayer.wms(WMS, {
+    layers: 'yudu:yudu_boundary', format: 'image/png', transparent: true, version: '1.1.0'
+}).addTo(map);
+
+// 2. 路网
+const roadsWMS = L.tileLayer.wms(WMS, {
+    layers: 'yudu:roads', format: 'image/png', transparent: true, version: '1.1.0'
+}).addTo(map);
+
+// 3. 公厕点位
+const toiletsWMS = L.tileLayer.wms(WMS, {
+    layers: 'yudu:toilets', format: 'image/png', transparent: true, version: '1.1.0'
+}).addTo(map);
+
+// 图层组
+let toiletMarkersLayer = L.layerGroup().addTo(map);  // 公厕标记（持久，从API加载）
+let resultLayer = L.layerGroup().addTo(map);          // 查询结果/路径
+let drawLayer = L.layerGroup().addTo(map);            // 临时绘制
+
+// 状态
+let currentMode = null;
+let pathStart = null;
+let allToilets = [];
+let myPosition = null;   // GPS定位 {lon, lat}
+let posMarker = null;    // 用户位置标记
+
+
+// ==================== 核心函数 ====================
+
+/** 加载并显示全部公厕标记 */
+async function loadAllToilets() {
+    try {
+        const resp = await fetch(API + '/api/toilets');
+        const json = await resp.json();
+        if (json.code === 200 && json.data && json.data.features) {
+            allToilets = json.data.features;
+            refreshToiletMarkers();
+            renderList(json.data);
+            setStatus('共 ' + allToilets.length + ' 个公厕');
+        }
+    } catch(e) {
+        setStatus('加载失败: ' + e.message);
+    }
+}
+
+/** 刷新公厕标记图层 */
+function refreshToiletMarkers() {
+    toiletMarkersLayer.clearLayers();
+    allToilets.forEach((f, i) => {
+        const p = f.properties || {};
+        const g = f.geometry || {};
+        if (!g.coordinates) return;
+        const latlng = [g.coordinates[1], g.coordinates[0]];
+        const color = p.status === '维修' ? '#FF4444' : '#1E90FF';
+        const marker = L.circleMarker(latlng, {
+            radius: 8, fillColor: color, color: '#0066CC',
+            weight: 2, fillOpacity: 0.85
+        }).addTo(toiletMarkersLayer);
+        marker.bindPopup(`
+            <strong>${p.name||''}</strong> <small>(ID:${p.id||'?'})</small><br/>
+            ${p.address||''} | ${p.fee_type||''} | ${p.status||''}<br/>
+            <button onclick="editToiletUI(${p.id})">✏️ 修改</button>
+            <button onclick="deleteToiletById(${p.id},'${(p.name||'').replace(/'/g,"\\'")}')" style="color:red">🗑️ 删除</button>
+        `);
+    });
+}
+
+/** 按ID删除 */
+async function deleteToiletById(id, name) {
+    if (!confirm('确定删除 ' + name + ' (ID:' + id + ') ？')) return;
+    await fetch(API + '/api/toilets/' + id, { method: 'DELETE' });
+    alert('已删除');
+    loadAllToilets();
+}
+
+/** 通用 fetch + 渲染 GeoJSON */
+async function fetchAndRender(url) {
+    try {
+        const resp = await fetch(url);
+        const json = await resp.json();
+        resultLayer.clearLayers();
+
+        if (json.code === 200 && json.data) {
+            const data = json.data;
+            const features = data.features || [];
+
+            // 渲染到地图
+            if (features.length > 0) {
+                const layer = L.geoJSON({ type: 'FeatureCollection', features: features }, {
+                    pointToLayer: (feature, latlng) => {
+                        const color = (feature.properties && feature.properties.status === '维修') ? '#FF4444' : '#1E90FF';
+                        return L.circleMarker(latlng, { radius: 8, fillColor: color, color: '#0066CC', weight: 2, fillOpacity: 0.8 });
+                    },
+                    onEachFeature: (feature, layer) => {
+                        const p = feature.properties || {};
+                        if (p.label && p.label === '起点') layer.bindPopup('🟢 起点');
+                        else if (p.label && p.label === '终点') layer.bindPopup('🔴 终点');
+                        else layer.bindPopup(`
+                            <strong>${p.name||''}</strong> <small>(ID:${p.id||'?'})</small><br/>
+                            ${p.address||''} | ${p.fee_type||''} | ${p.status||''}<br/>
+                            <button onclick="editToiletUI(${p.id})">✏️ 修改</button>
+                            <button onclick="deleteToiletById(${p.id},'${(p.name||'').replace(/'/g,"\\'")}')" style="color:red">🗑️ 删除</button>
+                        `);
+                    }
+                }).addTo(resultLayer);
+
+                try { map.fitBounds(layer.getBounds().pad(0.1)); } catch(e) {}
+            }
+
+            // 渲染结果列表
+            renderList(data);
+            setStatus(data.closest_toilet
+                ? `⚠️ ${data.error||''} | 最近: ${data.closest_toilet.name} ${Math.round(data.closest_toilet.dist_m||0)}m`
+                : `共 ${features.length} 条记录`);
+            return json;
+        } else {
+            setStatus(json.message || '无结果');
+            return json;
+        }
+    } catch (e) {
+        setStatus('请求失败: ' + e.message);
+        return null;
+    }
+}
+
+/** 渲染结果列表 */
+function renderList(data) {
+    const list = document.getElementById('result-list');
+    const features = data.features || [];
+
+    // 如果有 nearest_toilet 但无特征（不可达场景）
+    if (features.length === 0 && data.closest_toilet) {
+        const t = data.closest_toilet;
+        list.innerHTML = `<li onclick="flyTo(${t.lon},${t.lat})">
+            <strong>⚠️ ${data.error||'不可达'}</strong><br/>
+            📍 最近公厕: ${t.name} | 直线 ${Math.round(t.dist_m||0)}m
+        </li>`;
+        return;
+    }
+
+    if (features.length === 0) {
+        list.innerHTML = '<div class="info">无匹配结果</div>';
+        return;
+    }
+
+    list.innerHTML = features.map((f, i) => {
+        const p = f.properties || {};
+        const g = f.geometry || {};
+        let title = '', coords = null;
+
+        if (g.type === 'Point' && g.coordinates && g.coordinates.length >= 2) {
+            coords = { lon: g.coordinates[0], lat: g.coordinates[1] };
+            title = p.label || p.name || '点位';
+        } else if (g.type === 'LineString') {
+            title = '🛣️ 路径';
+        } else {
+            title = p.label || p.name || '要素';
+        }
+
+        let html = coords
+            ? `<li onclick="flyTo(${coords.lon},${coords.lat})"><strong>${i+1}. ${title}</strong>`
+            : `<li><strong>${i+1}. ${title}</strong>`;
+
+        if (p.total_length_m) html += `<br/>📏 ${Math.round(p.total_length_m)}m | ${p.edge_count||0}段`;
+        if (p.total_cost) html += ` | 成本: ${Math.round(p.total_cost)}`;
+        if (p.distance_m) html += `<br/>📏 ${(p.distance_m||0).toFixed(0)}m`;
+        if (p.address) html += `<br/>${p.address} | ${p.fee_type||''}`;
+        html += '</li>';
+        return html;
+    }).join('');
+}
+
+function setStatus(msg) {
+    document.getElementById('status-bar').innerText = msg;
+}
+function flyTo(lon, lat) {
+    if (lon == null || lat == null || isNaN(lon) || isNaN(lat)) return;
+    map.setView([lat, lon], 16);
+}
+
+// ==================== 1. 属性查询 ====================
+async function searchToilets() {
+    const kw = document.getElementById('search-keyword').value.trim();
+    if (!kw) return loadAllToilets();
+    await fetchAndRender(API + '/api/toilets/search?keyword=' + encodeURIComponent(kw));
+}
+async function filterToilets() {
+    const fee = document.getElementById('filter-fee').value;
+    const status = document.getElementById('filter-status').value;
+    const acc = document.getElementById('filter-acc').value;
+    let url = API + '/api/toilets/filter?';
+    if (fee) url += 'feeType=' + fee + '&';
+    if (status) url += 'status=' + status + '&';
+    if (acc) url += 'accessible=' + acc + '&';
+    await fetchAndRender(url);
+}
+
+// ==================== 2. 空间查询 ====================
+function startBBox() { activateMode('bbox', '在地图上拖画矩形框选范围'); }
+function startClickQuery() { activateMode('clickQuery', '在地图上点击查询最近公厕'); }
+
+// ==================== 3. 缓冲区 ====================
+function startBuffer() { activateMode('buffer', '在地图上点击缓冲区中心点'); }
+
+// ==================== 4. 最短路径 ====================
+function startShortestPath() { pathStart = null; activateMode('shortestPath', '点击起点 → 再点击终点'); }
+async function nearestToilet() {
+    const center = map.getCenter();
+    const url = API + '/api/roads/nearest-toilet?lon=' + center.lng.toFixed(6) + '&lat=' + center.lat.toFixed(6);
+    const json = await fetchAndRender(url);
+    if (json && json.data) {
+        const target = json.data.closest_toilet || json.data.nearest_toilet;
+        document.getElementById('path-info').innerHTML = target
+            ? '最近公厕: ' + target.name + ' (' + Math.round(target.dist_m || 0) + 'm)'
+            : (json.data.error || '');
+    }
+}
+
+// ==================== GPS 导航 ====================
+
+/** GPS 定位 */
+function locateMe() {
+    if (!navigator.geolocation) { alert('浏览器不支持GPS'); return; }
+    setStatus('正在获取GPS位置...');
+    document.getElementById('btn-locate').disabled = true;
+
+    navigator.geolocation.getCurrentPosition(
+        function(pos) {
+            document.getElementById('btn-locate').disabled = false;
+            setMyPosition(pos.coords.longitude, pos.coords.latitude);
+            document.getElementById('nav-info').innerHTML = '✅ GPS已定位 (精度:' + Math.round(pos.coords.accuracy) + 'm)';
+        },
+        function(err) {
+            document.getElementById('btn-locate').disabled = false;
+            alert('定位失败: ' + err.message);
+        },
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
+    );
+}
+
+/** 导航到最近公厕 */
+async function navigateToNearest() {
+    if (!myPosition) {
+        alert('请先定位或点击"📌自定义位置"');
+        return;
+    }
+    drawMyMarker();
+    drawLayer.clearLayers();
+    const url = API + '/api/roads/nearest-toilet?lon=' + myPosition.lon.toFixed(6) + '&lat=' + myPosition.lat.toFixed(6);
+    const json = await fetchAndRender(url);
+    if (json && json.data) {
+        const target = json.data.closest_toilet || json.data.nearest_toilet;
+        const info = document.getElementById('nav-info');
+        if (json.data.error) {
+            // 无路径 — 画红色虚线
+            if (target) {
+                L.polyline([[myPosition.lat, myPosition.lon], [target.lat, target.lon]], {
+                    color: '#FF4444', weight: 2, dashArray: '10 6', opacity: 0.8
+                }).addTo(drawLayer).bindPopup('⚠️ ' + target.name + '<br/>直线: ' + Math.round(target.dist_m || 0) + 'm');
+            }
+            info.innerHTML = '⚠️ ' + json.data.error + ' | 最近: ' +
+                (target ? target.name + ' (' + Math.round(target.dist_m || 0) + 'm直线)' : '');
+        } else if (json.data.features && json.data.features[0]) {
+            const p = json.data.features[0].properties || {};
+            info.innerHTML = '🧭 导航: ' + Math.round(p.total_length_m || 0) + 'm → ' + (target ? target.name : '');
+        }
+    }
+}
+
+/** 画用户位置标记 */
+function drawMyMarker() {
+    if (!myPosition) return;
+    if (posMarker) map.removeLayer(posMarker);
+    posMarker = L.marker([myPosition.lat, myPosition.lon], {
+        icon: L.divIcon({
+            className: '',
+            html: '<div style="background:#FF4444;width:20px;height:20px;border-radius:50%;border:3px solid white;box-shadow:0 0 10px red;animation:pulse 1.5s infinite;"></div>',
+            iconSize: [20, 20], iconAnchor: [10, 10]
+        })
+    }).addTo(map).bindPopup('🧭 我的位置');
+    map.setView([myPosition.lat, myPosition.lon], 15);
+}
+
+function setMyPosition(lon, lat) {
+    myPosition = { lon: lon, lat: lat };
+    drawMyMarker();
+    document.getElementById('btn-navigate').disabled = false;
+    document.getElementById('nav-info').innerHTML = '✅ 位置 (' + lon.toFixed(5) + ',' + lat.toFixed(5) + ') | 点击"🧭导航"';
+    setStatus('位置: ' + lon.toFixed(5) + ',' + lat.toFixed(5));
+}
+
+/** 自定义位置 */
+let customPosActive = false;
+function setCustomPos() {
+    customPosActive = true;
+    document.getElementById('custom-pos-input').hidden = false;
+    document.getElementById('btn-custom').disabled = true;
+    setStatus('在地图上点击选位置，或在输入框输入经纬度后点"确认"');
+}
+function cancelCustomPos() {
+    customPosActive = false;
+    document.getElementById('custom-pos-input').hidden = true;
+    document.getElementById('btn-custom').disabled = false;
+    resetMode();
+}
+function applyCustomPos() {
+    const lon = parseFloat(document.getElementById('custom-lon').value);
+    const lat = parseFloat(document.getElementById('custom-lat').value);
+    if (isNaN(lon) || isNaN(lat)) { alert('请输入有效经纬度'); return; }
+    setMyPosition(lon, lat);
+    cancelCustomPos();
+}
+
+// ==================== 5. 要素编辑 ====================
+function startAddToilet() {
+    activateMode('addToilet', '在地图上点击放置公厕位置');
+    document.getElementById('edit-form').style.display = 'block';
+    document.getElementById('edit-lon').value = '';
+    document.getElementById('edit-lat').value = '';
+    setStatus('在地图上点击放置公厕位置，然后填写信息');
+}
+function cancelEdit() {
+    resetMode();
+    document.getElementById('edit-form').style.display = 'none';
+}
+
+async function addToiletToDB() {
+    const name = document.getElementById('edit-name').value.trim();
+    const lon = parseFloat(document.getElementById('edit-lon').value);
+    const lat = parseFloat(document.getElementById('edit-lat').value);
+    if (!name || isNaN(lon) || isNaN(lat)) { alert('请填写名称并在地图上点击位置'); return; }
+
+    const body = {
+        name: name,
+        address: document.getElementById('edit-address').value || '于都县',
+        longitude: lon,
+        latitude: lat,
+        feeType: document.getElementById('edit-fee').value,
+        status: document.getElementById('edit-status').value,
+        accessible: document.getElementById('edit-acc').value
+    };
+
+    const resp = await fetch(API + '/api/toilets', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    });
+    const json = await resp.json();
+    alert(json.message);
+    cancelEdit();
+    loadAllToilets();
+}
+
+function editToiletUI(id) {
+    const name = prompt('新名称（留空不修改）:');
+    if (name === null) return;
+    const status = confirm('设为"维修"状态？点"确定"=维修，"取消"=开放') ? '维修' : '开放';
+
+    fetch(API + '/api/toilets/' + id, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name || undefined, status: status })
+    }).then(r => r.json()).then(j => { alert(j.message); loadAllToilets(); });
+}
+
+function startDeleteToilet() {
+    resetMode();
+    alert('点击地图上的公厕标记（蓝/红色圆点）→ 弹出窗口中点"🗑️ 删除"');
+}
+
+// ==================== 地图交互 ====================
+
+// 切换模式
+function activateMode(mode, msg) {
+    resetMode();
+    currentMode = mode;
+    setStatus(msg || '');
+    if (mode === 'bbox') enableBBoxDraw();
+}
+
+// 取消模式
+function resetMode() {
+    currentMode = null;
+    pathStart = null;
+    setStatus('');
+    disableBBoxDraw();
+    drawLayer.clearLayers();
+    document.getElementById('edit-form').style.display = 'none';
+}
+
+// ========== 框选绘制 ==========
+let drawHandler = null;
+function enableBBoxDraw() {
+    if (drawHandler) drawHandler.disable();
+    drawHandler = new L.Draw.Rectangle(map, {
+        shapeOptions: { color: '#1E90FF', weight: 2, fillOpacity: 0.1 }
+    });
+    drawHandler.enable();
+}
+function disableBBoxDraw() {
+    if (drawHandler) { drawHandler.disable(); drawHandler = null; }
+}
+
+// 监听绘制完成事件（只需绑定一次）
+map.on(L.Draw.Event.CREATED, function(e) {
+    const layer = e.layer;
+    const b = layer.getBounds();
+    drawLayer.addLayer(layer);
+    disableBBoxDraw();
+    fetchAndRender(API + '/api/toilets/bbox?minLon=' + b.getWest().toFixed(6) +
+        '&minLat=' + b.getSouth().toFixed(6) +
+        '&maxLon=' + b.getEast().toFixed(6) +
+        '&maxLat=' + b.getNorth().toFixed(6));
+    resetMode();
+});
+
+// ========== 地图点击（仅非框选模式生效） ==========
+map.on('click', async function(e) {
+    const lon = e.latlng.lng;
+    const lat = e.latlng.lat;
+
+    // 自定义位置模式优先
+    if (customPosActive) {
+        document.getElementById('custom-lon').value = lon.toFixed(6);
+        document.getElementById('custom-lat').value = lat.toFixed(6);
+        setMyPosition(lon, lat);
+        cancelCustomPos();
+        return;
+    }
+
+    switch (currentMode) {
+    case 'clickQuery':
+        await fetchAndRender(API + '/api/toilets/point?lon=' + lon.toFixed(6) + '&lat=' + lat.toFixed(6));
+        resetMode();
+        break;
+    case 'buffer':
+        {
+            const r = parseFloat(document.getElementById('buffer-radius').value) || 3000;
+            drawLayer.clearLayers();
+            L.circle([lat, lon], { radius: r, color: '#1E90FF', fillColor: '#1E90FF', fillOpacity: 0.15 }).addTo(drawLayer);
+            L.marker([lat, lon]).addTo(drawLayer).bindPopup('缓冲区中心');
+            await fetchAndRender(API + '/api/toilets/buffer?lon=' + lon.toFixed(6) + '&lat=' + lat.toFixed(6) + '&radius=' + r);
+        }
+        break;  // 不 reset，保留圈圈
+    case 'shortestPath':
+        if (!pathStart) {
+            pathStart = { lon: lon, lat: lat };
+            setStatus('起点已选，请点击终点');
+            drawLayer.clearLayers();
+            L.marker([lat, lon]).addTo(drawLayer).bindPopup('🟢 起点');
+        } else {
+            const s = pathStart;
+            drawLayer.clearLayers();
+            L.marker([s.lat, s.lon]).addTo(drawLayer).bindPopup('🟢 起点');
+            L.marker([lat, lon]).addTo(drawLayer).bindPopup('🔴 终点');
+            const url = API + '/api/roads/shortest-path?startLon=' + s.lon.toFixed(6) +
+                '&startLat=' + s.lat.toFixed(6) + '&endLon=' + lon.toFixed(6) + '&endLat=' + lat.toFixed(6);
+            const json = await fetchAndRender(url);
+            if (json && json.data) {
+                const info = document.getElementById('path-info');
+                if (json.data.error) {
+                    // 无路径 — 画红色虚线表示直线距离
+                    L.polyline([[s.lat, s.lon], [lat, lon]], {
+                        color: '#FF4444', weight: 2, dashArray: '10 6', opacity: 0.8
+                    }).addTo(drawLayer).bindPopup('⚠️ 无道路连接<br/>直线距离: ' + Math.round(json.data.straight_distance_m || 0) + 'm');
+                    info.innerHTML = '⚠️ ' + json.data.error + ' | 虚线=直线距离 ' +
+                        Math.round(json.data.straight_distance_m || 0) + 'm';
+                } else if (json.data.features && json.data.features[0]) {
+                    const p = json.data.features[0].properties || {};
+                    info.innerHTML = '✅ 路径: ' + Math.round(p.total_length_m || 0) + 'm | ' + (p.edge_count || 0) + '段';
+                }
+            }
+            pathStart = null;
+            currentMode = null;  // 只退模式，不清图层（路径/虚线要保留）
+            setStatus('');
+        }
+        break;
+    case 'addToilet':
+        document.getElementById('edit-lon').value = lon;
+        document.getElementById('edit-lat').value = lat;
+        drawLayer.clearLayers();
+        L.marker([lat, lon]).addTo(drawLayer).bindPopup('新公厕位置');
+        setStatus('位置已选，填写信息后点"确认新增"');
+        break;
+    }
+});
+
+// ==================== 初始化 ====================
+loadAllToilets();
+setStatus('系统就绪 | 公厕 142 个 | 路网 2007 条 | API: ' + API);
+</script>
+</body>
+</html>
